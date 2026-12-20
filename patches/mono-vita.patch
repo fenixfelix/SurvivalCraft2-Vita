@@ -1,0 +1,469 @@
+diff --git a/configure.ac b/configure.ac
+index 4d32c907..0db3c39a 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -192,6 +192,14 @@ case "$host" in
+ 		with_sgen_default_concurrent=yes
+ 		LN_S=cp
+ 		;;
++	arm*-vita*-eabi*)
++		dnl PS Vita: POSIX 信号后端 (sigaction 由 vita-shim 提供)
++		use_sigposix=yes
++		with_sigaltstack=no
++		with_tls=pthread
++		with_sgen_default_concurrent=yes
++		need_link_unlink=yes
++		;;
+ 	*-*-*netbsd*)
+ 		CPPFLAGS="$CPPFLAGS -D_REENTRANT -DGC_NETBSD_THREADS -D_GNU_SOURCE"
+ 		libmono_cflags="-D_REENTRANT"
+@@ -4551,6 +4559,15 @@ case "$host" in
+ 			;;
+ 		esac
+ 		;;
++	arm*-vita*-eabi*)
++		TARGET=ARM;
++		arch_target=arm;
++		ACCESS_UNALIGNED="no"
++		AOT_SUPPORTED="yes"
++		CPPFLAGS="$CPPFLAGS -D__ARM_EABI__"
++		with_sigaltstack=no
++		use_sigposix=yes
++		;;
+ 	arm*-netbsd*-eabi*)
+ 		TARGET=ARM;
+ 		arch_target=arm;
+@@ -4654,6 +4671,10 @@ if test "x$host" != "x$target"; then
+ 		TARGET=ARM;
+ 		CPPFLAGS="$CPPFLAGS -D__ARM_EABI__"
+ 		;;
++   arm*-vita*-eabi*)
++		TARGET=ARM;
++		CPPFLAGS="$CPPFLAGS -D__ARM_EABI__"
++		;;
+    arm*-netbsd*-eabi*)
+ 		TARGET=ARM;
+ 		CPPFLAGS="$CPPFLAGS -D__ARM_EABI__"
+diff --git a/mono/eglib/Makefile.am b/mono/eglib/Makefile.am
+index dfdcd0e6..58d1280c 100644
+--- a/mono/eglib/Makefile.am
++++ b/mono/eglib/Makefile.am
+@@ -2,7 +2,7 @@ MAKEFLAGS := $(MAKEFLAGS) --no-builtin-rules
+ 
+ if !ENABLE_MSVC_ONLY
+ 
+-SUBDIRS = . test
++SUBDIRS = .
+ 
+ noinst_LTLIBRARIES = libeglib.la
+ 
+@@ -44,7 +44,6 @@ libeglib_la_SOURCES = \
+ 	gqueue.c	\
+ 	gpath.c		\
+ 	gshell.c	\
+-	gspawn.c	\
+ 	gfile.c		\
+ 	gfile-posix.c	\
+ 	gpattern.c	\
+diff --git a/mono/eglib/gmisc-unix.c b/mono/eglib/gmisc-unix.c
+index 2a3afc00..46ddd042 100644
+--- a/mono/eglib/gmisc-unix.c
++++ b/mono/eglib/gmisc-unix.c
+@@ -115,6 +115,18 @@ g_path_is_absolute (const char *filename)
+ {
+ 	g_return_val_if_fail (filename != NULL, FALSE);
+ 
++#ifdef __vita__
++	/* Vita 设备路径 (如 ux0:, app0:, vs0:, sa0:) 即绝对路径:
++	 * 第一个 '/' 之前出现 ':' 即为设备前缀 */
++	{
++		const char *c;
++		for (c = filename; *c && *c != '/' && *c != '\\'; ++c) {
++			if (*c == ':')
++				return TRUE;
++		}
++	}
++#endif
++
+ 	return (*filename == '/');
+ }
+ 
+diff --git a/mono/eglib/gspawn.c b/mono/eglib/gspawn.c
+index 64ac161f..21fcd46c 100644
+--- a/mono/eglib/gspawn.c
++++ b/mono/eglib/gspawn.c
+@@ -96,7 +96,7 @@ extern char **environ;
+ G_END_DECLS
+ #endif
+ 
+-#if !defined (G_OS_WIN32) && defined (HAVE_FORK) && defined (HAVE_EXECV)
++#if !defined (G_OS_WIN32) && defined (HAVE_FORK) && defined (HAVE_EXECVE)
+ static int
+ safe_read (int fd, gchar *buffer, gint count, GError **gerror)
+ {
+@@ -301,7 +301,7 @@ g_spawn_command_line_sync (const gchar *command_line,
+ 			//g_free (argv [0]);
+ 			argv [0] = arg0;
+ 		}
+-		execv (argv [0], argv);
++		execve (argv [0], argv, environ);
+ 		exit (1); /* TODO: What now? */
+ 	}
+ 
+diff --git a/mono/metadata/console-unix.c b/mono/metadata/console-unix.c
+index cc9e543f..a3faf78d 100644
+--- a/mono/metadata/console-unix.c
++++ b/mono/metadata/console-unix.c
+@@ -284,10 +284,12 @@ MONO_SIG_HANDLER_FUNC (static, sigcont_handler)
+ 		unused = write (STDOUT_FILENO, keypad_xmit_str, strlen (keypad_xmit_str));
+ 
+ 	// Call previous handler
++#ifndef __vita__
+ 	if (save_sigcont.sa_sigaction != NULL &&
+ 	    save_sigcont.sa_sigaction != (void *)SIG_DFL &&
+ 	    save_sigcont.sa_sigaction != (void *)SIG_IGN)
+ 		(*save_sigcont.sa_sigaction) (MONO_SIG_HANDLER_PARAMS);
++#endif
+ }
+ 
+ MONO_SIG_HANDLER_FUNC (static, sigwinch_handler)
+@@ -297,10 +299,12 @@ MONO_SIG_HANDLER_FUNC (static, sigwinch_handler)
+ 		cols_and_lines = dims;
+ 	
+ 	// Call previous handler
++#ifndef __vita__
+ 	if (save_sigwinch.sa_sigaction != NULL &&
+ 	    save_sigwinch.sa_sigaction != (void *)SIG_DFL &&
+ 	    save_sigwinch.sa_sigaction != (void *)SIG_IGN)
+ 		(*save_sigwinch.sa_sigaction) (MONO_SIG_HANDLER_PARAMS);
++#endif
+ }
+ 
+ /*
+diff --git a/mono/metadata/threads.c b/mono/metadata/threads.c
+index 147dacf0..caec4fbf 100644
+--- a/mono/metadata/threads.c
++++ b/mono/metadata/threads.c
+@@ -6418,7 +6418,11 @@ summarizer_signal_other_threads (SummarizerGlobalState *state, MonoNativeThreadI
+ 		if (!state->silent)
+ 			g_async_safe_printf("Pkilling 0x%" G_GSIZE_FORMAT "x from 0x%" G_GSIZE_FORMAT "x\n", (gsize)MONO_NATIVE_THREAD_ID_TO_UINT (state->thread_array [i]), (gsize)MONO_NATIVE_THREAD_ID_TO_UINT (current));
+ 	#else
+-		g_error ("pthread_kill () is not supported by this platform");
++		/* PS Vita: 无异步信号, crash 转储时跳过对其它线程发信号,
++		 * 只转储当前线程. */
++		(void)state;
++		(void)current;
++		(void)current_idx;
+ 	#endif
+ 	}
+ }
+diff --git a/mono/mini/mini-arm.c b/mono/mini/mini-arm.c
+index 00c0be5f..656c4a49 100644
+--- a/mono/mini/mini-arm.c
++++ b/mono/mini/mini-arm.c
+@@ -1072,6 +1072,11 @@ mono_arch_flush_icache (guint8 *code, gint size)
+ #if defined(MONO_CROSS_COMPILE)
+ #elif __APPLE__
+ 	sys_icache_invalidate (code, size);
++#elif defined(__vita__)
++	/* vita-eabi 上 __builtin___clear_cache 是空操作; 走 vita-shim
++	 * (对 VM domain 块调 sceKernelSyncVMDomain). */
++	extern void vita_flush_icache (void *beg, void *end);
++	vita_flush_icache ((char*)code, (char*)code + size);
+ #else
+     __builtin___clear_cache ((char*)code, (char*)code + size);
+ #endif
+@@ -7317,6 +7322,10 @@ mono_arch_stop_single_stepping (void)
+ gboolean
+ mono_arch_is_single_step_event (void *info, void *sigctx)
+ {
++#ifdef __vita__
++	/* Vita: 无 si_addr, 不支持调试单步 */
++	return FALSE;
++#else
+ 	siginfo_t *sinfo = (siginfo_t*)info;
+ 
+ 	if (!ss_trigger_page)
+@@ -7327,6 +7336,7 @@ mono_arch_is_single_step_event (void *info, void *sigctx)
+ 		return TRUE;
+ 	else
+ 		return FALSE;
++#endif
+ }
+ 
+ /*
+@@ -7337,6 +7347,10 @@ mono_arch_is_single_step_event (void *info, void *sigctx)
+ gboolean
+ mono_arch_is_breakpoint_event (void *info, void *sigctx)
+ {
++#ifdef __vita__
++	/* Vita: 无 si_addr, 不支持调试断点 */
++	return FALSE;
++#else
+ 	siginfo_t *sinfo = (siginfo_t*)info;
+ 
+ 	if (!ss_trigger_page)
+@@ -7351,6 +7365,7 @@ mono_arch_is_breakpoint_event (void *info, void *sigctx)
+ 	} else {
+ 		return FALSE;
+ 	}
++#endif
+ }
+ 
+ /*
+diff --git a/mono/mini/mini-arm.h b/mono/mini/mini-arm.h
+index a2213812..27e31779 100644
+--- a/mono/mini/mini-arm.h
++++ b/mono/mini/mini-arm.h
+@@ -324,7 +324,9 @@ typedef struct MonoCompileArch {
+ #define ARM_FIRST_ARG_REG 0
+ #define ARM_LAST_ARG_REG 3
+ 
++#ifndef __vita__
+ #define MONO_ARCH_USE_SIGACTION 1
++#endif
+ 
+ #if defined(HOST_WATCHOS)
+ #undef MONO_ARCH_USE_SIGACTION
+diff --git a/mono/mini/mini-runtime.c b/mono/mini/mini-runtime.c
+index f027be73..1ff65806 100644
+--- a/mono/mini/mini-runtime.c
++++ b/mono/mini/mini-runtime.c
+@@ -3318,12 +3318,21 @@ MONO_SIG_HANDLER_FUNC (, mono_sigsegv_signal_handler)
+ 
+ #if defined(HAVE_SIG_INFO)
+ #if !defined(HOST_WIN32)
++#ifdef __vita__
++	/* Vita: siginfo 无 si_addr, SIGSEGV 处理无真实故障地址 */
++	fault_addr = NULL;
++	if (0) {
++		;
++	}
++	int signo = info->si_signo;
++#else
+ 	fault_addr = info->si_addr;
+ 	if (mono_aot_is_pagefault (info->si_addr)) {
+ 		mono_aot_handle_pagefault (info->si_addr);
+ 		return;
+ 	}
+ 	int signo = info->si_signo;
++#endif
+ #else
+ 	int signo = SIGSEGV;
+ #endif
+@@ -3404,7 +3413,11 @@ MONO_SIG_HANDLER_FUNC (, mono_sigsegv_signal_handler)
+ #ifdef HOST_WIN32
+ 	gpointer const debug_fault_addr = (gpointer)MONO_SIG_HANDLER_GET_INFO () ->ep->ExceptionRecord->ExceptionInformation [1];
+ #elif defined (HAVE_SIG_INFO)
++#ifdef __vita__
++	gpointer const debug_fault_addr = NULL;
++#else
+ 	gpointer const debug_fault_addr = MONO_SIG_HANDLER_GET_INFO ()->si_addr;
++#endif
+ #else
+ #error No extra parameter is passed, not even 0, to avoid any confusion.
+ #endif
+diff --git a/mono/utils/Makefile.am b/mono/utils/Makefile.am
+index 110065d4..cc729b63 100644
+--- a/mono/utils/Makefile.am
++++ b/mono/utils/Makefile.am
+@@ -177,6 +177,7 @@ monoutils_sources = \
+ 	mono-threads-mach-helper.c	\
+ 	mono-threads-windows.c	\
+ 	mono-threads-linux.c	\
++	mono-threads-vita.c	\
+ 	mono-threads-freebsd.c	\
+ 	mono-threads-netbsd.c	\
+ 	mono-threads-openbsd.c	\
+diff --git a/mono/utils/mono-sigcontext.h b/mono/utils/mono-sigcontext.h
+index b23b7061..2df38027 100644
+--- a/mono/utils/mono-sigcontext.h
++++ b/mono/utils/mono-sigcontext.h
+@@ -427,6 +427,45 @@ typedef struct ucontext {
+ 	#define UCONTEXT_REG_R11(ctx) (((arm_ucontext*)(ctx))->sig_ctx.arm_fp)
+ 	#define UCONTEXT_REG_R12(ctx) (((arm_ucontext*)(ctx))->sig_ctx.arm_ip)
+ 	#define UCONTEXT_REG_CPSR(ctx) (((arm_ucontext*)(ctx))->sig_ctx.arm_cpsr)
++#elif defined(__vita__)
++	/* Vita: newlib 的信号机制不提供标准 ucontext 寄存器布局.
++	 * 自定义布局, 配合协作式挂起使用 (不依赖信号上下文提取). */
++	typedef struct arm_ucontext {
++		unsigned long arm_pc;
++		unsigned long arm_cpsr;
++		unsigned long arm_r0;
++		unsigned long arm_r1;
++		unsigned long arm_r2;
++		unsigned long arm_r3;
++		unsigned long arm_r4;
++		unsigned long arm_r5;
++		unsigned long arm_r6;
++		unsigned long arm_r7;
++		unsigned long arm_r8;
++		unsigned long arm_r9;
++		unsigned long arm_r10;
++		unsigned long arm_r11;
++		unsigned long arm_r12;
++		unsigned long arm_sp;
++		unsigned long arm_lr;
++	} arm_ucontext;
++	#define UCONTEXT_REG_PC(ctx)  (((arm_ucontext*)(ctx))->arm_pc)
++	#define UCONTEXT_REG_SP(ctx)  (((arm_ucontext*)(ctx))->arm_sp)
++	#define UCONTEXT_REG_LR(ctx)  (((arm_ucontext*)(ctx))->arm_lr)
++	#define UCONTEXT_REG_R0(ctx)  (((arm_ucontext*)(ctx))->arm_r0)
++	#define UCONTEXT_REG_R1(ctx)  (((arm_ucontext*)(ctx))->arm_r1)
++	#define UCONTEXT_REG_R2(ctx)  (((arm_ucontext*)(ctx))->arm_r2)
++	#define UCONTEXT_REG_R3(ctx)  (((arm_ucontext*)(ctx))->arm_r3)
++	#define UCONTEXT_REG_R4(ctx)  (((arm_ucontext*)(ctx))->arm_r4)
++	#define UCONTEXT_REG_R5(ctx)  (((arm_ucontext*)(ctx))->arm_r5)
++	#define UCONTEXT_REG_R6(ctx)  (((arm_ucontext*)(ctx))->arm_r6)
++	#define UCONTEXT_REG_R7(ctx)  (((arm_ucontext*)(ctx))->arm_r7)
++	#define UCONTEXT_REG_R8(ctx)  (((arm_ucontext*)(ctx))->arm_r8)
++	#define UCONTEXT_REG_R9(ctx)  (((arm_ucontext*)(ctx))->arm_r9)
++	#define UCONTEXT_REG_R10(ctx) (((arm_ucontext*)(ctx))->arm_r10)
++	#define UCONTEXT_REG_R11(ctx) (((arm_ucontext*)(ctx))->arm_r11)
++	#define UCONTEXT_REG_R12(ctx) (((arm_ucontext*)(ctx))->arm_r12)
++	#define UCONTEXT_REG_CPSR(ctx) (((arm_ucontext*)(ctx))->arm_cpsr)
+ #elif defined(__NetBSD__)
+ 	typedef ucontext_t arm_ucontext;
+ 
+diff --git a/mono/utils/mono-threads-posix-signals.c b/mono/utils/mono-threads-posix-signals.c
+index 1e1c4718..2c002ea4 100644
+--- a/mono/utils/mono-threads-posix-signals.c
++++ b/mono/utils/mono-threads-posix-signals.c
+@@ -58,7 +58,12 @@ signal_add_handler (int signo, void (*handler)(int, siginfo_t *, void *), int fl
+ 	struct sigaction sa;
+ 	int ret;
+ 
++#ifdef __vita__
++	/* Vita: 只有单参 handler (shim 将 sa_sigaction 映射到 sa_handler) */
++	sa.sa_handler = (_sig_func_ptr) handler;
++#else
+ 	sa.sa_sigaction = handler;
++#endif
+ 	sigfillset (&sa.sa_mask);
+ 	sa.sa_flags = SA_SIGINFO | flags;
+ 	ret = sigaction (signo, &sa, NULL);
+diff --git a/mono/utils/mono-threads-posix.c b/mono/utils/mono-threads-posix.c
+index cd32e6b0..8ad20ed5 100644
+--- a/mono/utils/mono-threads-posix.c
++++ b/mono/utils/mono-threads-posix.c
+@@ -165,6 +165,9 @@ mono_thread_info_get_system_max_stack_size (void)
+ }
+ #endif
+ 
++/* PS Vita shim (vita-shim.c): 记录异步挂起信号, 没有内核信号投递. */
++void vita_note_thread_signal (pthread_t tid, int signum);
++
+ int
+ mono_threads_pthread_kill (MonoThreadInfo *info, int signum)
+ {
+@@ -184,8 +187,16 @@ mono_threads_pthread_kill (MonoThreadInfo *info, int signum)
+ #elif defined (HAVE_PTHREAD_KILL)
+ 	result = pthread_kill (mono_thread_info_get_tid (info), signum);
+ #else
+-	result = -1;
+-	g_error ("pthread_kill () is not supported by this platform");
++	/* PS Vita (__vita__): 内核无异步信号, pthread_kill 只处理 sig 0.
++	 * 混合挂起依赖解释器/托管代码中的协作式安全点轮询:
++	 * 被挂起线程稍后会自己停下, 这里假装送达成功, 让调用方进入
++	 * pending 集合等待自挂起. 信号经 vita_note_thread_signal 记到
++	 * shim 的表里, 目标在 sem/cond 等待的 10ms 量子超时后调
++	 * mono_threads_state_poll 自挂起 (见 vita-shim.c 可中断等待).
++	 * 若目标永久阻塞在未包装的 native 调用里, STW 会一直等
++	 * (届时再把该调用包进 blocking 区). */
++	vita_note_thread_signal (mono_thread_info_get_tid (info), signum);
++	result = 0;
+ #endif
+ 
+ 	/*
+diff --git a/mono/utils/networking-posix.c b/mono/utils/networking-posix.c
+index e307a728..99c9c66d 100644
+--- a/mono/utils/networking-posix.c
++++ b/mono/utils/networking-posix.c
+@@ -174,6 +174,17 @@ fetch_protocol (const char *proto_name, int *cache, int *proto, int default_val)
+ 	return *proto;
+ }
+ 
++#elif defined(__vita__)
++/* Vita: newlib 无 getprotobyname, 直接用默认协议号 */
++static int
++fetch_protocol (const char *proto_name, int *cache, int *proto, int default_val)
++{
++	(void)proto_name;
++	*proto = default_val;
++	*cache = 1;
++	return *proto;
++}
++
+ #endif
+ 
+ int
+diff --git a/mono/utils/mono-threads-vita.c b/mono/utils/mono-threads-vita.c
+new file mode 100644
+index 00000000..8b84d003
+--- /dev/null
++++ b/mono/utils/mono-threads-vita.c
+@@ -0,0 +1,64 @@
++/**
++ * \file
++ * PS Vita 线程平台后端.
++ *
++ * 基于 VitaSDK 的 pthread (ScePthread 包装). 提供 mono-threads.h
++ * 要求的平台钩子. 栈边界 v1 返回 NULL (mono 容忍, GC 用保守回退),
++ * 后续版本用包装 pthread_create 精确记录.
++ */
++
++#include <config.h>
++
++#if defined(__vita__)
++
++#include <mono/utils/mono-threads.h>
++#include <pthread.h>
++#include <sched.h>
++#include <psp2/kernel/threadmgr.h>
++
++static pthread_t vita_main_thread;
++
++__attribute__((constructor))
++static void
++vita_record_main_thread (void)
++{
++	vita_main_thread = pthread_self ();
++}
++
++void
++mono_threads_platform_get_stack_bounds (guint8 **staddr, size_t *stsize)
++{
++	SceKernelThreadInfo info;
++	SceUID thid;
++
++	/* 真实栈边界: pthread-embedded 线程即 sce 内核线程 */
++	thid = sceKernelGetThreadId ();
++	memset (&info, 0, sizeof (info));
++	info.size = sizeof (info);
++	if (sceKernelGetThreadInfo (thid, &info) == 0 && info.stack && info.stackSize > 0) {
++		*staddr = (guint8 *) info.stack;
++		*stsize = (size_t) info.stackSize;
++		return;
++	}
++
++	/* 兜底: 当前 SP 向下 1MB (总比 NULL 强, register_thread 会 assert) */
++	{
++		guint8 *sp = (guint8 *) __builtin_frame_address (0);
++		*staddr = sp - (1 * 1024 * 1024);
++		*stsize = (size_t) (1 * 1024 * 1024);
++	}
++}
++
++gboolean
++mono_threads_platform_is_main_thread (void)
++{
++	return pthread_equal (pthread_self (), vita_main_thread);
++}
++
++guint64
++mono_native_thread_os_id_get (void)
++{
++	return (guint64) (uintptr_t) pthread_self ();
++}
++
++#endif /* defined(__vita__) */
