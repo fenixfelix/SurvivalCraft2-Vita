@@ -1,4 +1,4 @@
-# SurvivalCraft 2 for PS Vita — FenixFelix Port
+# SurvivalCraft 2 for PS Vita
 
 Unofficial port of **SurvivalCraft 2** (Android, version **2.2.10.4**) to the PlayStation Vita.
 Original port: **FenixFelix**.
